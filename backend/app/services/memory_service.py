@@ -47,7 +47,7 @@ class MemoryService:
     def __init__(self, integration: GeniffyIntegration):
         self.integration = integration
 
-    async def _get_space(self, client):
+    def _get_space(self, client):
         return self.integration.get_space(client)
 
     async def create(self, payload: MemoryCreate) -> MemoryResponse:
@@ -72,7 +72,7 @@ class MemoryService:
         serialized = record.model_dump_json()
 
         async with self.integration.create_client() as client:
-            space = await self._get_space(client)
+            space = self._get_space(client)
 
             await space.memories.add(
                 serialized,
@@ -85,7 +85,7 @@ class MemoryService:
 
     async def get(self, memory_id: UUID) -> MemoryResponse:
         async with self.integration.create_client() as client:
-            space = await self._get_space(client)
+            space = self._get_space(client)
 
             try:
                 source = await space.sources.get(
@@ -139,7 +139,7 @@ class MemoryService:
         serialized = updated.model_dump_json()
 
         async with self.integration.create_client() as client:
-            space = await self._get_space(client)
+            space = self._get_space(client)
 
             await space.memories.add(
                 serialized,
@@ -172,27 +172,41 @@ class MemoryService:
             filters["status"] = status
 
         async with self.integration.create_client() as client:
-            space = await self._get_space(client)
+            space = self._get_space(client)
 
             # Search is useful when a query is supplied. Otherwise list
             # the sources carrying the requested labels.
             if query:
                 results = await space.search(
-                    query,
-                    limit=min(limit + offset, 100),
-                    labels=filters or None,
+                query,
+                limit=min(limit + offset, 100),
+                labels=filters or None,
                 )
 
                 candidates = []
+
                 for item in results:
-                    source = getattr(item, "source", None)
-                    external_id = (
-                        getattr(source, "external_id", None)
-                        if source is not None
-                        else None
-                    )
+                    source_ref = getattr(item, "source", None)
+
+                    if source_ref is None:
+                        continue
+
+                    source_id = getattr(source_ref, "id", None)
+
+                    if not source_id:
+                        continue
+
+                    try:
+                        source = await space.sources.get(
+                            source_id=source_id
+                        )
+                    except Exception:
+                        continue
+
+                    external_id = getattr(source, "external_id", None)
+
                     if external_id:
-                        candidates.append(external_id)
+                        candidates.append(external_id)            
             else:
                 result = await space.sources.list(
                     limit=min(limit + offset, 100),
