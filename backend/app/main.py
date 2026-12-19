@@ -4,7 +4,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import Settings, get_settings
 from app.integrations.geniffy.client import GeniffyIntegration
 from app.routes.health import router as health_router
+from app.routes.intelligence import router as intelligence_router
 from app.routes.memories import router as memories_router
+from app.services.intelligence_service import IntelligenceService
 from app.services.memory_service import MemoryService
 
 
@@ -17,14 +19,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Memo - Failure-aware shared engineering memory "
             "for AI coding agents."
         ),
-        version="0.2.0",
+        version="0.3.0",
         debug=active_settings.debug,
     )
 
     app.state.settings = active_settings
 
     integration = GeniffyIntegration(active_settings)
-    app.state.memory_service = MemoryService(integration)
+    memory_service = MemoryService(integration)
+
+    app.state.memory_service = memory_service
+    app.state.intelligence_service = IntelligenceService(memory_service)
 
     app.add_middleware(
         CORSMiddleware,
@@ -39,11 +44,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "message": "Welcome to Memo API",
             "status": "running",
-            "version": "0.2.0",
+            "version": "0.3.0",
         }
 
     app.include_router(health_router)
     app.include_router(memories_router)
+    app.include_router(intelligence_router)
 
     return app
 
