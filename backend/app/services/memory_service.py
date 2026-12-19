@@ -16,6 +16,8 @@ from app.schemas.memory import (
 
 
 SOURCE_PAGE_SIZE = 100
+MAX_SOURCE_PAGES = 5
+MAX_TOTAL_SOURCES = SOURCE_PAGE_SIZE * MAX_SOURCE_PAGES
 SEARCH_RESULT_LIMIT = 50
 
 
@@ -228,19 +230,16 @@ class MemoryService:
         """Walk learned Geniffy memories so a source can be corrected by ID."""
         cursor = 0
         seen_cursors = set()
-
-        while cursor not in seen_cursors:
+        pages = 0
+        while pages < MAX_SOURCE_PAGES and cursor not in seen_cursors:
             seen_cursors.add(cursor)
             page = await space.memories.list(limit=SOURCE_PAGE_SIZE, cursor=cursor)
-
+            pages += 1
             for memory in page.memories:
                 yield memory
-
             next_cursor = page.next
-
             if next_cursor is None:
                 break
-
             cursor = int(next_cursor)
 
     async def correct(self, memory_id: UUID, text: str) -> MemoryResponse:
@@ -287,25 +286,20 @@ class MemoryService:
         cursor = 0
         seen_cursors = set()
 
-        while True:
+        pages = 0
+        while pages < MAX_SOURCE_PAGES and len(sources) < MAX_TOTAL_SOURCES:
             page = await space.sources.list(
-                limit=SOURCE_PAGE_SIZE,
+                limit=min(SOURCE_PAGE_SIZE, MAX_TOTAL_SOURCES - len(sources)),
                 cursor=cursor,
                 labels=filters or None,
             )
-
-            sources.extend(page.sources)
-
+            pages += 1
+            sources.extend(page.sources[:MAX_TOTAL_SOURCES - len(sources)])
             next_cursor = page.next
-
             if next_cursor is None:
                 break
-
             if next_cursor in seen_cursors or next_cursor == cursor:
-                raise RuntimeError(
-                    "Geniffy returned a repeated pagination cursor."
-                )
-
+                raise RuntimeError("Geniffy returned a repeated pagination cursor.")
             seen_cursors.add(cursor)
             cursor = next_cursor
 

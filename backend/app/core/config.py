@@ -26,6 +26,7 @@ class Settings(BaseSettings):
 
     geniffy_api_key: SecretStr | None = None
     geniffy_space: str = "memo_shared_project"
+    geniffy_timeout_seconds: float = 10.0
 
     @property
     def geniffy_configured(self) -> bool:

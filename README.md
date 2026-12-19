@@ -54,7 +54,9 @@ Set backend environment values in `backend/.env` (or root `.env` loaded by setti
 ```env
 APP_NAME=Klyro API
 APP_ENV=development
-DEBUG=false\nDATABASE_PATH=data/klyro.db\nAUTH_SECRET=<generate-a-long-random-secret>
+DEBUG=false
+DATABASE_PATH=data/klyro.db
+AUTH_SECRET=<generate-at-least-32-random-bytes>
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 GENIFFY_API_KEY=<your-geniffy-api-key>
 GENIFFY_SPACE=memo_shared_project
@@ -70,7 +72,8 @@ python -m uvicorn app.main:app --reload
 Backend URLs:
 - API: http://127.0.0.1:8000
 - Docs: http://127.0.0.1:8000/docs
-- Health: http://127.0.0.1:8000/health
+- Liveness: http://127.0.0.1:8000/health
+- Readiness: http://127.0.0.1:8000/ready (checks configuration, not a live Geniffy round-trip)
 
 ## Frontend Setup
 
@@ -186,3 +189,43 @@ Set `AUTH_SECRET` to a cryptographically random secret of at least 32 bytes in p
 - Intelligence confidence is a heuristic score (0-1), not a probability guarantee.
 - Semantic retrieval is bounded by Geniffy search/list behavior; the service deduplicates and filters results.
 - Production deployment is not claimed unless actually deployed. Email verification, password reset, login rate limiting, and an HttpOnly-cookie session flow remain production-hardening work.
+
+
+## Phase 2: Production configuration and deployment
+
+### Configuration rules
+
+- Production requires an `AUTH_SECRET` with at least 32 bytes of random data.
+- Production `CORS_ORIGINS` must list explicit HTTPS frontend origins; wildcard origins are rejected.
+- Keep `GENIFFY_API_KEY` only in the backend environment. Never use a `VITE_` prefix for it.
+- `/health` is a liveness endpoint. `/ready` reports whether required Geniffy credentials are configured; it intentionally does not claim that a live Geniffy request succeeded.
+- Geniffy remains the shared memory source of truth. SQLite stores accounts, projects and memberships only.
+- Memory source listing is bounded to at most 500 source records per request; semantic search is bounded to 50 results.
+
+### Deploy the backend to Render
+
+The repository includes `render.yaml`. In Render, create a new Blueprint from this repository and review the `klyro-api` service. The blueprint uses a Starter instance because persistent disks are not available on the free instance tier. Set:
+- `CORS_ORIGINS` to the exact deployed Vercel origin, for example `https://your-app.vercel.app` (no trailing slash).
+- `GENIFFY_API_KEY` to your private Geniffy API key.
+- `GENIFFY_SPACE` to the shared project space configured for your team.
+
+Render generates `AUTH_SECRET`. The persistent disk is mounted at `/var/data` so SQLite account and membership data survives restarts/redeploys. Confirm the service health check at `/health`. Do not publish secrets in logs, screenshots or source control.
+
+### Deploy the frontend to Vercel
+
+Import the repository into Vercel and set the project Root Directory to `frontend`. The repository includes `vercel.json` for the Vite build output and SPA route fallback. Add this environment variable:
+- `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
+
+Deploy, then update Render's `CORS_ORIGINS` to the exact Vercel production origin and redeploy the backend if needed. Do not add the Geniffy key to Vercel.
+
+### Required live acceptance test
+
+Use two separate user accounts and two browser sessions (or a private window):
+1. Account A creates a project and records a failed attempt and a verified solution with evidence.
+2. Share the project invite code with Account B. Account B joins that same project.
+3. Open a genuinely fresh session for Agent B and submit the same issue to Failure Intelligence.
+4. Confirm the failed attempt appears under what to avoid, the verified solution appears under what to try, and each recommendation links to its evidence.
+5. Confirm a user who is not a project member cannot list, read, update or correct that project's memories.
+6. Confirm `/health` returns 200 and `/ready` returns 200 only when Geniffy credentials are configured.
+
+A successful local unit-test run is not proof of this live two-account Geniffy workflow. Record the actual result and any limitations in the demo; do not claim the workflow passed until it has been run against the deployed service.

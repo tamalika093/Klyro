@@ -27,8 +27,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = active_settings
-    if active_settings.app_env.lower() == "production" and active_settings.auth_secret.get_secret_value() == "CHANGE-ME-IN-PRODUCTION":
-        raise RuntimeError("AUTH_SECRET must be set to a strong random value in production.")
+    if active_settings.app_env.lower() == "production":
+        secret = active_settings.auth_secret.get_secret_value()
+        if len(secret.encode("utf-8")) < 32 or secret == "CHANGE-ME-IN-PRODUCTION":
+            raise RuntimeError("AUTH_SECRET must contain at least 32 bytes of cryptographically random data in production.")
+        origins = active_settings.cors_origins_list
+        if not origins or "*" in origins:
+            raise RuntimeError("CORS_ORIGINS must contain explicit frontend origins in production.")
+        if any(not origin.startswith("https://") for origin in origins):
+            raise RuntimeError("Production CORS_ORIGINS must use HTTPS origins.")
     app.state.auth_service = AuthService(
         active_settings.database_path,
         active_settings.auth_secret.get_secret_value(),
