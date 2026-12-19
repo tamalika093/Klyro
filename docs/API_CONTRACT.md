@@ -131,6 +131,14 @@ Returns the updated MemoryResponse.
 - 422: Invalid request or failed validation.
 - 503: Geniffy is unavailable or a memory operation failed.
 
+## Update 
+
+- Ordinary listing follows Geniffy's cursor pagination until all source pages are read.
+- offset and limit are applied to the filtered Memo records.
+- Semantic search uses Geniffy's bounded top-50 result set; total reflects the unique valid Memo records in that result set.
+- Non-Memo Geniffy sources are excluded.
+- An empty PATCH request returns HTTP 422.
+
 ## Architecture
 
 - Geniffy is the source of truth for shared engineering memories.

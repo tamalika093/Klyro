@@ -36,3 +36,6 @@ Thumbs.db
 build/
 dist/
 *.egg-info/
+
+# Temporary integration test artifacts
+backend/phase2_test_memory_id.txt

@@ -32,6 +32,7 @@ class MemoryCreate(BaseModel):
         return self
 
 
+
 class MemoryUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -39,6 +40,14 @@ class MemoryUpdate(BaseModel):
     evidence: list[str] | None = Field(default=None, max_length=20)
     tags: list[str] | None = Field(default=None, max_length=20)
 
+    @model_validator(mode="after")
+    def validate_update(self):
+        supplied = self.model_dump(exclude_unset=True)
+
+        if not any(value is not None for value in supplied.values()):
+            raise ValueError("Provide at least one field to update.")
+
+        return self
 
 class MemoryResponse(BaseModel):
     id: UUID

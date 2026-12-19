@@ -248,3 +248,47 @@ def test_invalid_memory_type_is_rejected(client):
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "memory_type",
+    [
+        "failed_attempt",
+        "verified_solution",
+        "architecture_decision",
+        "project_constraint",
+        "regression",
+        "session_handoff",
+    ],
+)
+def test_all_memory_types_are_supported(client, memory_type):
+    response = client.post(
+        "/api/v1/memories",
+        json={
+            "memory_type": memory_type,
+            "title": f"Test {memory_type}",
+            "content": "This is a valid test memory record.",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["memory_type"] == memory_type
+
+
+def test_empty_patch_is_rejected(client):
+    created = client.post(
+        "/api/v1/memories",
+        json={
+            "memory_type": "failed_attempt",
+            "title": "Test memory",
+            "content": "A valid test memory record.",
+        },
+    )
+
+    response = client.patch(
+        f"/api/v1/memories/{created.json()['id']}",
+        json={},
+    )
+
+    assert response.status_code == 422
+

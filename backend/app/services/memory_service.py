@@ -3,16 +3,20 @@ import re
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from app.integrations.geniffy.client import (
-    GeniffyIntegration,
-    GeniffyNotConfiguredError,
-)
+from pydantic import ValidationError
+
+from app.integrations.geniffy.client import GeniffyIntegration
+from app.models.memory import MemoryType
 from app.schemas.memory import (
     MemoryCreate,
     MemoryListResponse,
     MemoryResponse,
     MemoryUpdate,
 )
+
+
+SOURCE_PAGE_SIZE = 100
+SEARCH_RESULT_LIMIT = 50
 
 
 def utc_now() -> datetime:
@@ -50,12 +54,53 @@ class MemoryService:
     def _get_space(self, client):
         return self.integration.get_space(client)
 
+    @staticmethod
+    def _is_not_found(exc: Exception) -> bool:
+        return (
+            exc.__class__.__name__ == "NotFoundError"
+            or getattr(exc, "status_code", None) == 404
+            or getattr(exc, "status", None) == 404
+        )
+
+    @staticmethod
+    def _parse_record(raw_text: str, expected_id=None):
+        try:
+            data = json.loads(raw_text)
+            record = MemoryResponse.model_validate(data)
+        except (json.JSONDecodeError, ValidationError, ValueError, TypeError):
+            return None
+
+        if expected_id is not None and record.id != expected_id:
+            return None
+
+        return record
+
+    async def _record_from_source(self, space, source):
+        external_id = getattr(source, "external_id", None)
+        source_id = getattr(source, "id", None)
+
+        if not external_id or not source_id:
+            return None
+
+        try:
+            memory_id = UUID(str(external_id))
+        except (ValueError, TypeError):
+            return None
+
+        labels = getattr(source, "labels", None) or {}
+        valid_types = {item.value for item in MemoryType}
+
+        if labels.get("memory_type") not in valid_types:
+            return None
+
+        raw_text = await space.sources.text(source_id=source_id)
+        return self._parse_record(raw_text, expected_id=memory_id)
+
     async def create(self, payload: MemoryCreate) -> MemoryResponse:
-        memory_id = uuid4()
         now = utc_now()
 
         record = MemoryResponse(
-            id=memory_id,
+            id=uuid4(),
             memory_type=payload.memory_type,
             title=payload.title,
             content=payload.content,
@@ -69,17 +114,20 @@ class MemoryService:
             updated_at=now,
         )
 
-        serialized = record.model_dump_json()
-
         async with self.integration.create_client() as client:
             space = self._get_space(client)
 
-            await space.memories.add(
-                serialized,
+            source = await space.memories.add(
+                record.model_dump_json(),
                 title=record.title,
                 labels=labels_for(record),
                 external_id=str(record.id),
             )
+
+            if getattr(source, "external_id", None) != str(record.id):
+                raise RuntimeError(
+                    "Geniffy did not confirm the expected external ID."
+                )
 
         return record
 
@@ -92,43 +140,50 @@ class MemoryService:
                     external_id=str(memory_id)
                 )
             except Exception as exc:
-                # Do not expose Geniffy's internal errors to API callers.
-                if "not found" in str(exc).lower():
+                if self._is_not_found(exc):
                     raise MemoryNotFoundError from exc
                 raise
 
-            source_id = source.id
-            raw_text = await space.sources.text(source_id)
+            raw_text = await space.sources.text(
+                source_id=source.id
+            )
 
-        try:
-            data = json.loads(raw_text)
-            return MemoryResponse.model_validate(data)
-        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+        record = self._parse_record(
+            raw_text,
+            expected_id=memory_id,
+        )
+
+        if record is None:
             raise RuntimeError(
-                "The stored Geniffy memory has an invalid Memo record format."
-            ) from exc
+                "The stored Geniffy source is not a valid Memo memory."
+            )
+
+        return record
 
     async def update(
         self,
         memory_id: UUID,
         changes: MemoryUpdate,
     ) -> MemoryResponse:
+        supplied = changes.model_dump(exclude_unset=True)
+        supplied = {
+            key: value
+            for key, value in supplied.items()
+            if value is not None
+        }
+
+        if not supplied:
+            raise ValueError("Provide at least one field to update.")
+
         current = await self.get(memory_id)
-
         updated_data = current.model_dump()
-        supplied_changes = changes.model_dump(exclude_unset=True)
-
-        for key, value in supplied_changes.items():
-            if value is not None:
-                updated_data[key] = value
-
+        updated_data.update(supplied)
         updated_data["updated_at"] = utc_now()
 
         updated = MemoryResponse.model_validate(updated_data)
 
-        # A verified solution must have evidence.
         if (
-            updated.memory_type.value == "verified_solution"
+            updated.memory_type == MemoryType.VERIFIED_SOLUTION
             and updated.status.value == "verified"
             and not updated.evidence
         ):
@@ -136,19 +191,79 @@ class MemoryService:
                 "A verified solution must include evidence."
             )
 
-        serialized = updated.model_dump_json()
-
         async with self.integration.create_client() as client:
             space = self._get_space(client)
 
-            await space.memories.add(
-                serialized,
+            source = await space.memories.add(
+                updated.model_dump_json(),
                 title=updated.title,
                 labels=labels_for(updated),
                 external_id=str(updated.id),
             )
 
+            if getattr(source, "external_id", None) != str(updated.id):
+                raise RuntimeError(
+                    "Geniffy did not confirm the updated external ID."
+                )
+
         return updated
+
+    async def _all_sources(self, space, filters):
+        sources = []
+        cursor = 0
+        seen_cursors = set()
+
+        while True:
+            page = await space.sources.list(
+                limit=SOURCE_PAGE_SIZE,
+                cursor=cursor,
+                labels=filters or None,
+            )
+
+            sources.extend(page.sources)
+
+            next_cursor = page.next
+
+            if next_cursor is None:
+                break
+
+            if next_cursor in seen_cursors or next_cursor == cursor:
+                raise RuntimeError(
+                    "Geniffy returned a repeated pagination cursor."
+                )
+
+            seen_cursors.add(cursor)
+            cursor = next_cursor
+
+        return sources
+
+    async def _search_sources(self, space, query, filters, limit):
+        results = await space.search(
+            query,
+            limit=min(SEARCH_RESULT_LIMIT, max(1, limit)),
+            labels=filters or None,
+        )
+
+        sources = []
+        seen_source_ids = set()
+
+        for item in results:
+            source_ref = getattr(item, "source", None)
+            source_id = getattr(source_ref, "id", None)
+
+            if not source_id or source_id in seen_source_ids:
+                continue
+
+            seen_source_ids.add(source_id)
+
+            try:
+                source = await space.sources.get(source_id=source_id)
+            except Exception:
+                continue
+
+            sources.append(source)
+
+        return sources
 
     async def list(
         self,
@@ -174,71 +289,32 @@ class MemoryService:
         async with self.integration.create_client() as client:
             space = self._get_space(client)
 
-            # Search is useful when a query is supplied. Otherwise list
-            # the sources carrying the requested labels.
             if query:
-                results = await space.search(
-                query,
-                limit=min(limit + offset, 100),
-                labels=filters or None,
+                sources = await self._search_sources(
+                    space,
+                    query,
+                    filters,
+                    min(SEARCH_RESULT_LIMIT, limit + offset),
                 )
-
-                candidates = []
-
-                for item in results:
-                    source_ref = getattr(item, "source", None)
-
-                    if source_ref is None:
-                        continue
-
-                    source_id = getattr(source_ref, "id", None)
-
-                    if not source_id:
-                        continue
-
-                    try:
-                        source = await space.sources.get(
-                            source_id=source_id
-                        )
-                    except Exception:
-                        continue
-
-                    external_id = getattr(source, "external_id", None)
-
-                    if external_id:
-                        candidates.append(external_id)            
             else:
-                result = await space.sources.list(
-                    limit=min(limit + offset, 100),
-                    labels=filters or None,
-                )
+                sources = await self._all_sources(space, filters)
 
-                if isinstance(result, list):
-                    sources = result
-                elif isinstance(result, dict):
-                    sources = result.get("sources", [])
-                else:
-                    sources = getattr(result, "sources", [])
+            records = []
+            seen_external_ids = set()
 
-                candidates = [
-                    getattr(source, "external_id", None)
-                    for source in sources
-                ]
+            for source in sources:
+                external_id = getattr(source, "external_id", None)
 
-        # Deduplicate IDs while preserving order.
-        ids = list(dict.fromkeys(
-            item for item in candidates if item
-        ))
+                if not external_id or external_id in seen_external_ids:
+                    continue
 
-        records = []
-        for item in ids:
-            try:
-                records.append(await self.get(UUID(item)))
-            except (ValueError, MemoryNotFoundError):
-                continue
+                seen_external_ids.add(external_id)
 
-        # Search results may contain semantically related records.
-        # Apply exact project/type/status checks as a second filter.
+                record = await self._record_from_source(space, source)
+
+                if record is not None:
+                    records.append(record)
+
         if project:
             records = [
                 r for r in records
