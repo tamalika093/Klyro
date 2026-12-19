@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.idea/
+.vscode/*
+!.vscode/mcp.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Database and local data
+*.db
+*.sqlite
+*.sqlite3
+
+# Build files
+build/
+dist/
+*.egg-info/
+
+# Temporary integration test artifacts
+backend/phase2_test_memory_id.txt
