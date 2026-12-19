@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from uuid import uuid4
 
 from app.core.config import Settings
 from app.main import create_app
@@ -24,12 +25,22 @@ def make_client():
         Settings(
             app_name="Memo Test API",
             geniffy_api_key=None,
+            database_path=f"/tmp/klyro-test-{uuid4()}.db",
         )
     )
 
     app.state.intelligence_service = FakeIntelligenceService()
-
-    return TestClient(app)
+    client = TestClient(app)
+    auth = client.post("/api/v1/auth/register", json={
+        "name": "Test User", "email": "test@example.com", "password": "StrongPassword123"
+    })
+    token = auth.json()["access_token"]
+    project = client.post("/api/v1/auth/projects", json={"name": "Test Project"},
+                          headers={"Authorization": f"Bearer {token}"})
+    client.headers.update({"Authorization": f"Bearer {token}"})
+    client.project_id = project.json()["id"]
+    client.project_slug = project.json()["slug"]
+    return client
 
 
 def test_intelligence_health_endpoint():
@@ -51,7 +62,7 @@ def test_analyze_endpoint():
             "problem": "FastAPI endpoint returns 404 due to router prefix",
             "error_message": "HTTP 404 Not Found",
             "task": "Fix the API router registration",
-            "project": "Memo",
+            "project": client.project_id,
             "technologies": ["Python", "FastAPI"],
             "environment": {
                 "python": "3.14",
@@ -65,7 +76,7 @@ def test_analyze_endpoint():
 
     body = response.json()
 
-    assert body["project"] == "Memo"
+    assert body["project"] == client.project_slug
     assert body["memories_analyzed"] == 1
     assert body["relevant_memories"] == 1
     assert body["confidence"] == 0.75

@@ -4,11 +4,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import Settings, get_settings
 from app.integrations.geniffy.client import GeniffyIntegration
 from app.routes.health import router as health_router
+from app.routes.auth import router as auth_router
 from app.routes.intelligence import router as intelligence_router
 from app.routes.memory import router as memory_router
 from app.routes.memories import router as memories_router
 from app.services.intelligence_service import IntelligenceService
 from app.services.memory_service import MemoryService
+from app.services.auth_service import AuthService
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -25,6 +27,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = active_settings
+    if active_settings.app_env.lower() == "production" and active_settings.auth_secret.get_secret_value() == "CHANGE-ME-IN-PRODUCTION":
+        raise RuntimeError("AUTH_SECRET must be set to a strong random value in production.")
+    app.state.auth_service = AuthService(
+        active_settings.database_path,
+        active_settings.auth_secret.get_secret_value(),
+    )
 
     integration = GeniffyIntegration(active_settings)
     memory_service = MemoryService(integration)
@@ -49,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     app.include_router(health_router)
+    app.include_router(auth_router)
     app.include_router(memories_router)
     app.include_router(memory_router)
     app.include_router(intelligence_router)

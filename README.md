@@ -54,7 +54,7 @@ Set backend environment values in `backend/.env` (or root `.env` loaded by setti
 ```env
 APP_NAME=Klyro API
 APP_ENV=development
-DEBUG=true
+DEBUG=false\nDATABASE_PATH=data/klyro.db\nAUTH_SECRET=<generate-a-long-random-secret>
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 GENIFFY_API_KEY=<your-geniffy-api-key>
 GENIFFY_SPACE=memo_shared_project
@@ -116,6 +116,12 @@ npm run build
 ## Key API Endpoints
 
 - `GET /health`
+- `POST /api/v1/auth/register`
+- `POST /api/v1/auth/login`
+- `GET /api/v1/auth/me`
+- `GET /api/v1/auth/projects`
+- `POST /api/v1/auth/projects`
+- `POST /api/v1/auth/projects/join`
 - `GET /api/v1/memory/briefing`
 - `GET /api/v1/memory/context`
 - `POST /api/v1/memories`
@@ -139,7 +145,7 @@ See `docs/API_CONTRACT.md` for request/response details.
 - Deterministic failure intelligence (avoid/try/review/conflicts)
 - Demo counter: 2 steps saved against the scripted no-memory baseline
 - Frontend workspace: briefing, search, memory explorer, create/details, handoffs, settings, intelligence analysis
-- Configurable API base URL and CORS
+- Configurable API base URL and CORS\n- Email/password accounts, signed bearer tokens, project creation and invitation-code joining\n- Project membership checks on all memory and intelligence operations
 
 ## Where Geniffy is used
 
@@ -155,6 +161,17 @@ See `docs/API_CONTRACT.md` for request/response details.
 
 The account key never reaches the browser. Agents use keys limited to the shared project space.
 
+## Workspace Accounts (Phase 1)
+
+1. Register at the frontend with a name, email and password (minimum 10 characters).
+2. Sign in; create a project or join one using its invitation code.
+3. The project owner shares the invitation code with teammates. Members see only projects they belong to.
+4. Agent memory writes, lists, briefing, context and intelligence analysis require an authenticated project membership.
+
+The backend stores users, projects and memberships in SQLite (`DATABASE_PATH`). Geniffy remains the only memory source of truth. Access tokens are held in browser local storage in this initial frontend implementation; use HTTPS and treat XSS prevention as essential. The `/api/v1/auth` endpoints provide registration, login, current-user and project operations. API clients must send `Authorization: Bearer <access_token>`.
+
+Set `AUTH_SECRET` to a cryptographically random secret of at least 32 bytes in production. Never use the development fallback in a deployed environment. Back up the SQLite database or configure a persistent disk for production; an ephemeral filesystem will lose account and membership records on redeploy.
+
 ## Security Notes
 
 - `GENIFFY_API_KEY` is server-side only; never expose it in frontend code.
@@ -168,4 +185,4 @@ The account key never reaches the browser. Agents use keys limited to the shared
 - The "2 steps saved" counter is a scripted scenario baseline, not live telemetry.
 - Intelligence confidence is a heuristic score (0-1), not a probability guarantee.
 - Semantic retrieval is bounded by Geniffy search/list behavior; the service deduplicates and filters results.
-- Production deployment is not claimed unless actually deployed; local run instructions are verified.
+- Production deployment is not claimed unless actually deployed. Email verification, password reset, login rate limiting, and an HttpOnly-cookie session flow remain production-hardening work.

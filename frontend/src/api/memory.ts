@@ -6,16 +6,17 @@ import type {
 } from "../types/memory";
 
 const PREFIX = "/api/v1/memory";
+const activeProject = () => localStorage.getItem("klyro_project") || "";
 
 export function getBriefing(cue: string, project?: string): Promise<BriefingResponse> {
   const qs = new URLSearchParams({ cue });
-  if (project?.trim()) qs.set("project", project.trim());
+  qs.set("project", project?.trim() || activeProject());
 
   return request<BriefingResponse>(`${PREFIX}/briefing?${qs.toString()}`);
 }
 
 export function getContext(question: string, limit = 12): Promise<ContextResponse> {
-  const qs = new URLSearchParams({ question, limit: String(limit) });
+  const qs = new URLSearchParams({ question, limit: String(limit), project: activeProject() });
 
   return request<ContextResponse>(`${PREFIX}/context?${qs.toString()}`);
 }

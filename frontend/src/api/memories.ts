@@ -2,6 +2,7 @@ import { ApiError, request } from "./client";
 import type { HealthResponse, Memory, MemoryCreate, MemoryUpdate } from "../types/memory";
 
 const PREFIX = "/api/v1/memories";
+const activeProject = () => localStorage.getItem("klyro_project") || "";
 
 export function getBackendHealth(): Promise<HealthResponse> {
   return request<HealthResponse>("/health");
@@ -29,6 +30,7 @@ function toList(raw: unknown): Memory[] {
 export async function getMemories(params: { query?: string } = {}): Promise<Memory[]> {
   const qs = new URLSearchParams();
   if (params.query?.trim()) qs.set("query", params.query.trim());
+  qs.set("project", activeProject());
   const suffix = qs.toString() ? `?${qs}` : "";
   const raw = await request<unknown>(`${PREFIX}${suffix}`);
   return toList(raw).map(normalise);
@@ -39,7 +41,7 @@ export async function getMemoryById(id: string): Promise<Memory> {
 }
 
 export async function createMemory(body: MemoryCreate): Promise<Memory> {
-  return normalise(await request<Memory>(PREFIX, { method: "POST", body: JSON.stringify(body) }));
+  return normalise(await request<Memory>(PREFIX, { method: "POST", body: JSON.stringify({ ...body, project: activeProject() }) }));
 }
 
 export async function updateMemory(id: string, patch: MemoryUpdate): Promise<Memory> {

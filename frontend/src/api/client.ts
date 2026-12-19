@@ -42,6 +42,9 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       ...init,
       headers: {
         Accept: "application/json",
+        ...(localStorage.getItem("klyro_token")
+          ? { Authorization: `Bearer ${localStorage.getItem("klyro_token")}` }
+          : {}),
         ...(init.body ? { "Content-Type": "application/json" } : {}),
         ...init.headers,
       },

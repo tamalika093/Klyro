@@ -86,7 +86,7 @@ export interface PotentialConflict {
 }
 
 export interface IntelligenceResponse {
-  project: string;
+  project?: string;
   query_summary: string;
   memories_analyzed: number;
   relevant_memories: number;

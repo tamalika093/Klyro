@@ -1,5 +1,6 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from app.routes.auth import current_user
 from app.schemas.intelligence import (
     IntelligenceRequest,
     IntelligenceResponse,
@@ -18,7 +19,7 @@ def get_intelligence_service(request: Request) -> IntelligenceService:
 
 
 @router.get("/health")
-async def intelligence_health(request: Request):
+async def intelligence_health(request: Request, user=Depends(current_user)):
     memory_service = request.app.state.memory_service
 
     return {
@@ -38,7 +39,10 @@ async def intelligence_health(request: Request):
 async def analyze_problem(
     payload: IntelligenceRequest,
     request: Request,
+    user=Depends(current_user),
 ):
+    project = request.app.state.auth_service.require_project(user, payload.project)
+    payload.project = project["slug"]
     service = get_intelligence_service(request)
 
     try:

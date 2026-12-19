@@ -10,6 +10,6 @@ export function getIntelligenceHealth(): Promise<IntelligenceHealthResponse> {
 export function analyzeProblem(body: IntelligenceRequest): Promise<IntelligenceResponse> {
   return request<IntelligenceResponse>(`${PREFIX}/analyze`, {
     method: "POST",
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, project: localStorage.getItem("klyro_project") || body.project }),
   });
 }

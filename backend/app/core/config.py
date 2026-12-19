@@ -18,7 +18,9 @@ class Settings(BaseSettings):
 
     app_name: str = "Klyro API"
     app_env: str = "development"
-    debug: bool = True
+    debug: bool = False
+    database_path: str = "data/klyro.db"
+    auth_secret: SecretStr = SecretStr("CHANGE-ME-IN-PRODUCTION")
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

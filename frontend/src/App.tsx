@@ -10,10 +10,11 @@ import Briefing from "./pages/Briefing";
 import Handoffs from "./pages/Handoffs";
 import Settings from "./pages/Settings";
 import { EmptyState } from "./components/common/States";
+import AuthGate from "./components/AuthGate";
 
 export default function App() {
   return (
-    <Routes>
+    <AuthGate><Routes>
       <Route element={<Shell />}>
         <Route index element={<Workspace />} />
         <Route path="memories" element={<MemoryExplorer />} />
@@ -36,6 +37,6 @@ export default function App() {
           }
         />
       </Route>
-    </Routes>
+    </Routes></AuthGate>
   );
 }

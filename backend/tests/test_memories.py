@@ -98,15 +98,25 @@ class FakeMemoryService:
 
 
 @pytest.fixture
-def client():
+def client(tmp_path):
     settings = Settings(
         app_name="Memo Test API",
         geniffy_api_key=None,
+        database_path=str(tmp_path / "test.db"),
     )
     app = create_app(settings)
     app.state.memory_service = FakeMemoryService()
 
     with TestClient(app) as test_client:
+        auth = test_client.post("/api/v1/auth/register", json={
+            "name": "Test User", "email": "test@example.com", "password": "StrongPassword123"
+        })
+        token = auth.json()["access_token"]
+        project = test_client.post("/api/v1/auth/projects", json={"name": "Test Project"},
+                                   headers={"Authorization": f"Bearer {token}"})
+        test_client.headers.update({"Authorization": f"Bearer {token}"})
+        test_client.project_id = project.json()["id"]
+        test_client.project_slug = project.json()["slug"]
         yield test_client
 
 
@@ -114,10 +124,10 @@ def test_create_memory(client):
     response = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "failed_attempt",
             "title": "Incorrect router prefix",
             "content": "The endpoint returned 404 because the router prefix was wrong.",
-            "project": "Memo",
             "agent_id": "agent-a",
         },
     )
@@ -135,6 +145,7 @@ def test_get_memory(client):
     created = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "architecture_decision",
             "title": "Use Geniffy as source of truth",
             "content": "Shared engineering memories are stored in Geniffy.",
@@ -161,15 +172,16 @@ def test_list_memories(client):
     client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "failed_attempt",
             "title": "Failed approach",
             "content": "The first approach did not work.",
         },
     )
 
-    response = client.get("/api/v1/memories")
+    response = client.get(f"/api/v1/memories?project={client.project_slug}")
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.json()
     assert response.json()["total"] == 1
     assert len(response.json()["items"]) == 1
 
@@ -178,6 +190,7 @@ def test_filter_memories_by_type(client):
     client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "failed_attempt",
             "title": "Failed approach",
             "content": "This attempt failed.",
@@ -187,6 +200,7 @@ def test_filter_memories_by_type(client):
     client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "project_constraint",
             "title": "Python version",
             "content": "The backend uses Python 3.14.",
@@ -194,10 +208,10 @@ def test_filter_memories_by_type(client):
     )
 
     response = client.get(
-        "/api/v1/memories?memory_type=failed_attempt"
+        f"/api/v1/memories?project={client.project_slug}&memory_type=failed_attempt"
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.json()
     assert response.json()["total"] == 1
 
 
@@ -205,6 +219,7 @@ def test_update_memory_status(client):
     created = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "failed_attempt",
             "title": "Wrong prefix",
             "content": "The router prefix caused a 404.",
@@ -226,6 +241,7 @@ def test_verified_solution_requires_evidence(client):
     response = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "verified_solution",
             "title": "Correct router registration",
             "content": "Register the router with the correct prefix.",
@@ -241,6 +257,7 @@ def test_invalid_memory_type_is_rejected(client):
     response = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "random_note",
             "title": "Invalid type",
             "content": "This type does not exist.",
@@ -265,6 +282,7 @@ def test_all_memory_types_are_supported(client, memory_type):
     response = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": memory_type,
             "title": f"Test {memory_type}",
             "content": "This is a valid test memory record.",
@@ -279,6 +297,7 @@ def test_empty_patch_is_rejected(client):
     created = client.post(
         "/api/v1/memories",
         json={
+            "project": client.project_id,
             "memory_type": "failed_attempt",
             "title": "Test memory",
             "content": "A valid test memory record.",
