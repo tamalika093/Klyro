@@ -29,10 +29,9 @@ STOP_WORDS = {
     "should", "so", "than", "that", "the", "their", "them",
     "then", "there", "this", "to", "try", "using", "was", "we",
     "were", "what", "when", "where", "which", "while", "will",
-    "with", "would", "you", "your",
+    "with", "would", "you", "your", "not",
 }
 
-# Words that are too common to establish meaningful technical relevance.
 GENERIC_RELEVANCE_WORDS = {
     "api", "apis",
     "test", "tests", "testing",
@@ -56,6 +55,8 @@ GENERIC_RELEVANCE_WORDS = {
     "because",
     "return", "returned", "returns",
     "endpoint",
+    "register", "registration",
+    "agent",
 }
 
 
@@ -88,7 +89,7 @@ class IntelligenceService:
     ) -> IntelligenceResponse:
         candidates = await self._retrieve_candidates(request)
 
-        scored = []
+        scored: list[tuple[Any, float, list[str]]] = []
 
         for memory in candidates:
             score, reasons = self._score_memory(request, memory)
@@ -112,7 +113,6 @@ class IntelligenceService:
 
         for memory, score, reasons in scored:
 
-            # Failed attempts are useful as warnings only when relevant.
             if self._is_usable_failed_attempt(memory):
                 recommendation = self._make_recommendation(
                     memory=memory,
@@ -133,10 +133,7 @@ class IntelligenceService:
                         )
                     )
 
-            # Check verified solutions BEFORE the generic verified-solution
-            # branch. Otherwise this condition would never be reached.
             elif self._is_usable_verified_solution(memory):
-
                 recommendation = self._make_recommendation(
                     memory=memory,
                     score=score,
@@ -156,21 +153,9 @@ class IntelligenceService:
                         )
                     )
 
-            # A verified-solution record without sufficient verification
-            # or evidence must never be recommended as something to try.
-            elif memory.memory_type.value == "verified_solution":
-                review_recommendations.append(
-                    self._make_recommendation(
-                        memory=memory,
-                        score=score,
-                        reasons=reasons,
-                        kind=RecommendationKind.REVIEW,
-                    )
-                )
-
-            # Architecture decisions, constraints, regressions and handoffs
-            # can provide context, but are not automatically solutions.
             else:
+                # Unverified solutions and other memory types are context,
+                # not automatically actionable recommendations.
                 review_recommendations.append(
                     self._make_recommendation(
                         memory=memory,
@@ -199,6 +184,7 @@ class IntelligenceService:
 
         return IntelligenceResponse(
             project=request.project,
+            query_summary=self._build_query_summary(request),
             memories_analyzed=len(candidates),
             relevant_memories=len(scored),
             confidence=confidence,
@@ -211,16 +197,19 @@ class IntelligenceService:
         )
 
     
+    
     async def _retrieve_candidates(
         self,
         request: IntelligenceRequest,
     ) -> list[Any]:
-        """Retrieve candidates using multiple parts of the problem context."""
-        queries = self._build_search_queries(request)
+        """
+        Retrieve candidates through two semantic searches and one
+        project-wide listing pass. This helps retain relevant memories
+        that semantic search may not rank highly.
+        """
+        collected: dict[str, Any] = {}
 
-        collected = {}
-
-        for query in queries[:MAX_SEARCH_QUERIES]:
+        async def collect_results(query: str | None) -> None:
             try:
                 results = await self.memory_service.list(
                     project=request.project,
@@ -229,10 +218,8 @@ class IntelligenceService:
                     offset=0,
                 )
             except Exception:
-                continue
+                return
 
-            # Support both a plain list and response objects used by
-            # the production service and test doubles.
             if isinstance(results, list):
                 memories = results
             elif isinstance(results, dict):
@@ -240,21 +227,13 @@ class IntelligenceService:
                     results.get("items")
                     or results.get("memories")
                     or results.get("results")
-                    or results.get("data")
                     or []
                 )
             else:
-                memories = None
-
-                for attribute in ("items", "memories", "results", "data"):
-                    value = getattr(results, attribute, None)
-
-                    if value is not None:
-                        memories = value
-                        break
+                memories = getattr(results, "items", None)
 
                 if memories is None:
-                    memories = []
+                    memories = getattr(results, "memories", [])
 
             for memory in memories:
                 collected[str(memory.id)] = memory
@@ -262,8 +241,18 @@ class IntelligenceService:
                 if len(collected) >= MAX_TOTAL_CANDIDATES:
                     break
 
+        # First two calls: targeted semantic retrieval.
+        queries = self._build_search_queries(request)
+
+        for query in queries[:MAX_SEARCH_QUERIES - 1]:
+            await collect_results(query)
+
             if len(collected) >= MAX_TOTAL_CANDIDATES:
-                break
+                return list(collected.values())
+
+        # Final call: retrieve recent memories from the same project.
+        # This provides a fallback when semantic search misses a match.
+        await collect_results(None)
 
         return list(collected.values())
 
@@ -275,7 +264,7 @@ class IntelligenceService:
         """Build focused search queries from the problem context."""
         queries = []
 
-        if request.problem.strip():
+        if request.problem and request.problem.strip():
             queries.append(request.problem.strip())
 
         if request.error_message and request.error_message.strip():
@@ -284,20 +273,26 @@ class IntelligenceService:
         if request.task and request.task.strip():
             queries.append(request.task.strip())
 
-        # Remove duplicate queries while preserving their order.
         return list(dict.fromkeys(queries))
+
+    def _build_query_summary(
+        self,
+        request: IntelligenceRequest,
+    ) -> str:
+        """Create a concise description of the analyzed problem."""
+        summary = request.problem.strip()
+
+        if request.error_message:
+            summary += f" | Error: {request.error_message.strip()}"
+
+        return summary[:2000]
 
     def _score_memory(
         self,
         request: IntelligenceRequest,
         memory: Any,
     ) -> tuple[float, list[str]]:
-        """
-        Score a memory using meaningful technical overlap.
-
-        Generic words, project names and evidence bonuses must not make
-        an unrelated memory relevant by themselves.
-        """
+        """Score a memory using meaningful technical overlap."""
         problem_tokens = relevance_tokens(request.problem)
         error_tokens = relevance_tokens(request.error_message)
         task_tokens = relevance_tokens(request.task)
@@ -311,27 +306,24 @@ class IntelligenceService:
         error_overlap = error_tokens & primary_tokens
         task_overlap = task_tokens & primary_tokens
 
-        # A memory must match the problem or the error itself.
-        # Matching only a generic task description is insufficient.
+        # A memory must match the actual problem or error.
+        # Generic task overlap alone is insufficient.
         if not problem_overlap and not error_overlap:
             return 0.0, []
 
         problem_coverage = (
             len(problem_overlap) / len(problem_tokens)
-            if problem_tokens
-            else 0.0
+            if problem_tokens else 0.0
         )
 
         error_coverage = (
             len(error_overlap) / len(error_tokens)
-            if error_tokens
-            else 0.0
+            if error_tokens else 0.0
         )
 
         task_coverage = (
             len(task_overlap) / len(task_tokens)
-            if task_tokens
-            else 0.0
+            if task_tokens else 0.0
         )
 
         score = (
@@ -348,10 +340,10 @@ class IntelligenceService:
             )
 
         if error_overlap:
+            score += 15
             reasons.append(
                 "Shares technical terms with the reported error."
             )
-            score += 15
 
         technology_tokens = set()
 
@@ -416,8 +408,7 @@ class IntelligenceService:
     def _is_usable_failed_attempt(self, memory: Any) -> bool:
         return (
             memory.memory_type.value == "failed_attempt"
-            and memory.status.value != "rejected"
-            and memory.status.value != "archived"
+            and memory.status.value not in {"rejected", "archived"}
         )
 
     def _is_usable_verified_solution(self, memory: Any) -> bool:
@@ -434,11 +425,12 @@ class IntelligenceService:
         reasons: list[str],
     ) -> MemoryMatch:
         return MemoryMatch(
-            memory_id=memory.id,
-            memory_type=memory.memory_type,
+            memory_id=str(memory.id),
+            memory_type=memory.memory_type.value,
             title=memory.title,
-            status=memory.status,
+            status=memory.status.value,
             relevance_score=score,
+            confidence=round(score / 100, 2),
             reasons=reasons,
             evidence=memory.evidence,
         )
@@ -450,13 +442,28 @@ class IntelligenceService:
         reasons: list[str],
         kind: RecommendationKind,
     ) -> IntelligenceRecommendation:
+        if kind == RecommendationKind.AVOID:
+            description = (
+                "Avoid repeating this failed approach. "
+                "Review the recorded failure and its evidence."
+            )
+        elif kind == RecommendationKind.TRY:
+            description = (
+                "Consider this previously verified solution. "
+                "Check that its environment and assumptions still apply."
+            )
+        else:
+            description = (
+                "Review this memory before using it. "
+                "Its current evidence does not justify an automatic action."
+            )
+
         return IntelligenceRecommendation(
-            memory_id=memory.id,
-            memory_type=memory.memory_type,
+            kind=kind,
+            memory_id=str(memory.id),
             title=memory.title,
-            recommendation=kind,
-            relevance_score=score,
-            reasons=reasons,
+            recommendation=description,
+            confidence=round(score / 100, 2),
             evidence=memory.evidence,
         )
 
@@ -464,25 +471,27 @@ class IntelligenceService:
         self,
         scored: list[tuple[Any, float, list[str]]],
     ) -> list[PotentialConflict]:
-        """Flag related failed attempts and verified solutions for review."""
+        """Find similar failed attempts and solutions with different outcomes."""
         conflicts = []
 
         failed = [
-            item for item in scored
+            item[0]
+            for item in scored
             if item[0].memory_type.value == "failed_attempt"
         ]
 
         solutions = [
-            item for item in scored
+            item[0]
+            for item in scored
             if item[0].memory_type.value == "verified_solution"
         ]
 
-        for failed_memory, _, _ in failed:
+        for failed_memory in failed:
             failed_text = (
                 f"{failed_memory.title} {failed_memory.content}"
             ).lower()
 
-            for solution_memory, _, _ in solutions:
+            for solution_memory in solutions:
                 solution_text = (
                     f"{solution_memory.title} {solution_memory.content}"
                 ).lower()
@@ -496,12 +505,18 @@ class IntelligenceService:
                 if similarity >= 0.25:
                     conflicts.append(
                         PotentialConflict(
-                            failed_memory_id=failed_memory.id,
-                            solution_memory_id=solution_memory.id,
+                            memory_ids=[
+                                str(failed_memory.id),
+                                str(solution_memory.id),
+                            ],
+                            titles=[
+                                failed_memory.title,
+                                solution_memory.title,
+                            ],
                             explanation=(
                                 "A failed attempt and a solution appear "
-                                "related. Review both records before "
-                                "reusing either recommendation."
+                                "related but describe different outcomes. "
+                                "Review both records before reusing either."
                             ),
                         )
                     )
@@ -523,7 +538,6 @@ class IntelligenceService:
             warnings.append(
                 "No memories were retrieved for this project."
             )
-
         elif not scored:
             warnings.append(
                 "Retrieved memories did not have enough meaningful "
@@ -548,8 +562,8 @@ class IntelligenceService:
 
         if conflicts:
             warnings.append(
-                "Potentially related failures and solutions were found. "
-                "Review them before taking action."
+                "Potentially conflicting outcomes were found. "
+                "Review the related failures and solutions."
             )
 
         return warnings
@@ -560,12 +574,11 @@ class IntelligenceService:
         try_recommendations: list[Any],
         avoid: list[Any],
     ) -> float:
-        """Calculate confidence from relevance and usable recommendations."""
+        """Calculate confidence from relevance and actionable evidence."""
         if not scored:
             return 0.0
 
         best_score = max(score for _, score, _ in scored)
-
         confidence = best_score / 100
 
         if try_recommendations or avoid:
