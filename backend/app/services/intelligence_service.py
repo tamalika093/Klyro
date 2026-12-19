@@ -1,6 +1,7 @@
 import re
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+from typing import Any
 
 from app.schemas.intelligence import (
     IntelligenceRecommendation,
@@ -16,6 +17,7 @@ from app.services.memory_service import MemoryService
 MAX_CANDIDATES_PER_QUERY = 50
 MAX_TOTAL_CANDIDATES = 100
 MAX_SEARCH_QUERIES = 3
+
 MIN_RELEVANCE_SCORE = 30.0
 MIN_ACTIONABLE_RECOMMENDATION_SCORE = 45.0
 
@@ -30,6 +32,7 @@ STOP_WORDS = {
     "with", "would", "you", "your",
 }
 
+# Words that are too common to establish meaningful technical relevance.
 GENERIC_RELEVANCE_WORDS = {
     "api", "apis",
     "test", "tests", "testing",
@@ -50,23 +53,18 @@ GENERIC_RELEVANCE_WORDS = {
     "using",
     "implementation",
     "development",
+    "because",
+    "return", "returned", "returns",
+    "endpoint",
 }
 
 
-def relevance_tokens(value: str | None) -> set[str]:
-    return tokenize(value) - GENERIC_RELEVANCE_WORDS
-
-
-def normalize_text(value: str | None) -> str:
-    if not value:
-        return ""
-
-    return re.sub(r"\s+", " ", value.lower()).strip()
-
-
 def tokenize(value: str | None) -> set[str]:
-    normalized = normalize_text(value)
-    words = re.findall(r"[a-zA-Z0-9_.+#-]+", normalized)
+    """Convert text into normalized tokens."""
+    if not value:
+        return set()
+
+    words = re.findall(r"[a-zA-Z0-9_]+", value.lower())
 
     return {
         word
@@ -75,342 +73,14 @@ def tokenize(value: str | None) -> set[str]:
     }
 
 
-def safe_string(value) -> str:
-    if value is None:
-        return ""
-
-    return str(value).strip()
+def relevance_tokens(value: str | None) -> set[str]:
+    """Remove generic words before comparing technical relevance."""
+    return tokenize(value) - GENERIC_RELEVANCE_WORDS
 
 
 class IntelligenceService:
     def __init__(self, memory_service: MemoryService):
         self.memory_service = memory_service
-
-    @staticmethod
-    def _build_search_queries(
-        request: IntelligenceRequest,
-    ) -> list[str]:
-        queries = []
-
-        problem_query = " ".join(
-            part
-            for part in [
-                request.problem,
-                request.error_message or "",
-            ]
-            if part
-        )
-
-        technology_query = " ".join(request.technologies)
-
-        task_query = " ".join(
-            part
-            for part in [
-                request.task or "",
-                technology_query,
-                request.error_message or "",
-            ]
-            if part
-        )
-
-        for query in [problem_query, task_query, technology_query]:
-            query = re.sub(r"\s+", " ", query).strip()
-            query = query[:500]
-
-            if len(query) >= 3 and query not in queries:
-                queries.append(query)
-
-        return queries[:MAX_SEARCH_QUERIES]
-
-    async def _retrieve_candidates(
-        self,
-        request: IntelligenceRequest,
-    ):
-        queries = self._build_search_queries(request)
-        candidates = {}
-
-        for query in queries:
-            result = await self.memory_service.list(
-                project=request.project or None,
-                query=query,
-                limit=MAX_CANDIDATES_PER_QUERY,
-                offset=0,
-            )
-
-            for memory in result.items:
-                candidates[str(memory.id)] = memory
-
-            if len(candidates) >= MAX_TOTAL_CANDIDATES:
-                break
-
-        return list(candidates.values())[:MAX_TOTAL_CANDIDATES]
-
-    @staticmethod
-    def _memory_text(memory) -> str:
-        parts = [
-            safe_string(memory.title),
-            safe_string(memory.content),
-            " ".join(memory.tags or []),
-            " ".join(memory.evidence or []),
-        ]
-
-        return " ".join(part for part in parts if part)
-
-    @staticmethod
-    def _age_in_days(memory) -> float:
-        now = datetime.now(timezone.utc)
-        created_at = memory.updated_at or memory.created_at
-
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=timezone.utc)
-
-        age = now - created_at
-        return max(0.0, age.total_seconds() / 86400)
-
-    def _score_memory(
-        self,
-        request: IntelligenceRequest,
-        memory,
-    ) -> tuple[float, list[str]]:
-
-        reasons = []
-
-        problem_tokens = relevance_tokens(request.problem)
-        error_tokens = relevance_tokens(request.error_message)
-        task_tokens = relevance_tokens(request.task)
-
-        primary_text = (
-            safe_string(memory.title)
-            + " "
-            + safe_string(memory.content)
-        )
-
-        primary_tokens = relevance_tokens(primary_text)
-
-        if not primary_tokens:
-            return 0.0, reasons
-
-        # A match must exist in the actual problem or error.
-        # Task-only overlap is not sufficient.
-        problem_overlap = problem_tokens & primary_tokens
-        error_overlap = error_tokens & primary_tokens
-        task_overlap = task_tokens & primary_tokens
-
-        if not problem_overlap and not error_overlap:
-            return 0.0, reasons
-
-        problem_coverage = (
-            len(problem_overlap) / len(problem_tokens)
-            if problem_tokens else 0.0
-        )
-
-        error_coverage = (
-            len(error_overlap) / len(error_tokens)
-            if error_tokens else 0.0
-        )
-
-        task_coverage = (
-            len(task_overlap) / len(task_tokens)
-            if task_tokens else 0.0
-        )
-
-        # Primary relevance comes from problem and error matching.
-        score = (
-            problem_coverage * 45.0
-            + error_coverage * 35.0
-            + task_coverage * 10.0
-        )
-
-        reasons.append(
-            "Shares meaningful technical terms with the reported problem."
-        )
-
-        if error_overlap:
-            score += 15.0
-            reasons.append(
-                "Contains terms matching the reported error."
-            )
-
-        if task_overlap:
-            reasons.append(
-                "Contains terms related to the requested debugging task."
-            )
-
-        # Technology is a supporting signal, never a relevance gate.
-        technology_tokens = set()
-
-        for technology in request.technologies:
-            technology_tokens.update(
-                relevance_tokens(technology)
-            )
-
-        technology_overlap = technology_tokens & primary_tokens
-
-        if technology_overlap:
-            score += min(5.0, len(technology_overlap) * 2.5)
-            reasons.append(
-                "Matches one or more specified technologies."
-            )
-
-        # Project match provides only a small supporting bonus.
-        if (
-            normalize_text(memory.project)
-            == normalize_text(request.project)
-        ):
-            score += 3.0
-            reasons.append("Belongs to the same project.")
-
-        if memory.status.value == "verified":
-            score += 5.0
-            reasons.append("Marked as verified.")
-
-        evidence_count = len(memory.evidence or [])
-
-        if evidence_count:
-            score += min(3.0, evidence_count * 1.5)
-            reasons.append("Contains supporting evidence.")
-
-        # Freshness is supporting information, not relevance.
-        age_days = self._age_in_days(memory)
-
-        if age_days <= 30:
-            score += 2.0
-            reasons.append("Updated within the last 30 days.")
-
-        elif age_days <= 180:
-            score += 1.0
-            reasons.append("Updated within the last 180 days.")
-
-        elif age_days > 730:
-            score -= 5.0
-            reasons.append(
-                "Older memory; its relevance may have changed."
-            )
-
-        score = max(0.0, min(100.0, score))
-
-        return round(score, 2), reasons
-
-    @staticmethod
-    def _is_usable_verified_solution(memory) -> bool:
-        return (
-            memory.memory_type.value == "verified_solution"
-            and memory.status.value == "verified"
-            and bool(memory.evidence)
-        )
-
-    @staticmethod
-    def _is_usable_failed_attempt(memory) -> bool:
-        return (
-            memory.memory_type.value == "failed_attempt"
-            and memory.status.value not in {"rejected", "archived"}
-        )
-
-    @staticmethod
-    def _confidence(score: float) -> float:
-        return round(min(1.0, max(0.0, score / 100.0)), 2)
-
-    def _find_potential_conflicts(self, memories):
-        failures = [
-            memory
-            for memory in memories
-            if self._is_usable_failed_attempt(memory)
-        ]
-
-        solutions = [
-            memory
-            for memory in memories
-            if self._is_usable_verified_solution(memory)
-        ]
-
-        conflicts = []
-
-        for failure in failures:
-            failure_text = normalize_text(
-                failure.title + " " + failure.content
-            )
-
-            for solution in solutions:
-                solution_text = normalize_text(
-                    solution.title + " " + solution.content
-                )
-
-                similarity = SequenceMatcher(
-                    None,
-                    failure_text,
-                    solution_text,
-                ).ratio()
-
-                failure_tokens = tokenize(failure_text)
-                solution_tokens = tokenize(solution_text)
-
-                union = failure_tokens | solution_tokens
-                intersection = failure_tokens & solution_tokens
-
-                jaccard = (
-                    len(intersection) / len(union)
-                    if union
-                    else 0.0
-                )
-
-                if similarity >= 0.45 or jaccard >= 0.30:
-                    conflicts.append(
-                        PotentialConflict(
-                            memory_ids=[
-                                str(failure.id),
-                                str(solution.id),
-                            ],
-                            titles=[
-                                failure.title,
-                                solution.title,
-                            ],
-                            explanation=(
-                                "These memories appear to concern "
-                                "similar work but record different "
-                                "outcomes. The failed attempt and "
-                                "verified solution are both shown "
-                                "for review; this is not proof of a "
-                                "true contradiction."
-                            ),
-                        )
-                    )
-
-        return conflicts[:10]
-
-    def _build_recommendation(
-        self,
-        kind: RecommendationKind,
-        memory,
-        score: float,
-    ) -> IntelligenceRecommendation:
-        if kind == RecommendationKind.AVOID:
-            recommendation = (
-                "Avoid repeating this recorded failed approach. "
-                "Check whether the current environment matches "
-                "the original failure before applying this warning."
-            )
-
-        elif kind == RecommendationKind.TRY:
-            recommendation = (
-                "Consider this previously verified solution. "
-                "Review its evidence and confirm that the current "
-                "environment is comparable."
-            )
-
-        else:
-            recommendation = (
-                "Review this related memory manually. It is not "
-                "strong enough to recommend as a proven solution."
-            )
-
-        return IntelligenceRecommendation(
-            kind=kind,
-            memory_id=str(memory.id),
-            title=memory.title,
-            recommendation=recommendation,
-            confidence=self._confidence(score),
-            evidence=memory.evidence or [],
-        )
 
     async def analyze(
         self,
@@ -423,198 +93,484 @@ class IntelligenceService:
         for memory in candidates:
             score, reasons = self._score_memory(request, memory)
 
-            if score < MIN_RELEVANCE_SCORE:
-                continue
-
-            scored.append((memory, score, reasons))
+            if score >= MIN_RELEVANCE_SCORE:
+                scored.append((memory, score, reasons))
 
         scored.sort(
             key=lambda item: item[1],
             reverse=True,
         )
 
-        avoid = []
+        matches = [
+            self._to_memory_match(memory, score, reasons)
+            for memory, score, reasons in scored
+        ]
+
+        avoid_recommendations = []
         try_recommendations = []
-        review = []
-        matches = []
+        review_recommendations = []
 
         for memory, score, reasons in scored:
-            confidence = self._confidence(score)
 
-            matches.append(
-                MemoryMatch(
-                    memory_id=str(memory.id),
-                    memory_type=memory.memory_type.value,
-                    title=memory.title,
-                    status=memory.status.value,
-                    relevance_score=score,
-                    confidence=confidence,
-                    reasons=reasons,
-                    evidence=memory.evidence or [],
-                )
-            )
-
+            # Failed attempts are useful as warnings only when relevant.
             if self._is_usable_failed_attempt(memory):
+                recommendation = self._make_recommendation(
+                    memory=memory,
+                    score=score,
+                    reasons=reasons,
+                    kind=RecommendationKind.AVOID,
+                )
 
                 if score >= MIN_ACTIONABLE_RECOMMENDATION_SCORE:
-                    avoid.append(
-                        self._build_recommendation(
-                            RecommendationKind.AVOID,
-                            memory,
-                            score,
-                        )
-                    )
+                    avoid_recommendations.append(recommendation)
                 else:
-                    review.append(
-                        self._build_recommendation(
-                            RecommendationKind.REVIEW,
-                            memory,
-                            score,
+                    review_recommendations.append(
+                        self._make_recommendation(
+                            memory=memory,
+                            score=score,
+                            reasons=reasons,
+                            kind=RecommendationKind.REVIEW,
                         )
                     )
 
+            # Check verified solutions BEFORE the generic verified-solution
+            # branch. Otherwise this condition would never be reached.
             elif self._is_usable_verified_solution(memory):
+
+                recommendation = self._make_recommendation(
+                    memory=memory,
+                    score=score,
+                    reasons=reasons,
+                    kind=RecommendationKind.TRY,
+                )
 
                 if score >= MIN_ACTIONABLE_RECOMMENDATION_SCORE:
-                    try_recommendations.append(
-                        self._build_recommendation(
-                            RecommendationKind.TRY,
-                            memory,
-                            score,
-                        )
-                    )
+                    try_recommendations.append(recommendation)
                 else:
-                    review.append(
-                        self._build_recommendation(
-                            RecommendationKind.REVIEW,
-                            memory,
-                            score,
+                    review_recommendations.append(
+                        self._make_recommendation(
+                            memory=memory,
+                            score=score,
+                            reasons=reasons,
+                            kind=RecommendationKind.REVIEW,
                         )
                     )
 
+            # A verified-solution record without sufficient verification
+            # or evidence must never be recommended as something to try.
             elif memory.memory_type.value == "verified_solution":
-                review.append(
-                    self._build_recommendation(
-                        RecommendationKind.REVIEW,
-                        memory,
-                        score,
+                review_recommendations.append(
+                    self._make_recommendation(
+                        memory=memory,
+                        score=score,
+                        reasons=reasons,
+                        kind=RecommendationKind.REVIEW,
                     )
                 )
 
-            elif memory.memory_type.value in {
-                "architecture_decision",
-                "project_constraint",
-                "regression",
-                "session_handoff",
-            }:
-                review.append(
-                    self._build_recommendation(
-                        RecommendationKind.REVIEW,
-                        memory,
-                        score,
+            # Architecture decisions, constraints, regressions and handoffs
+            # can provide context, but are not automatically solutions.
+            else:
+                review_recommendations.append(
+                    self._make_recommendation(
+                        memory=memory,
+                        score=score,
+                        reasons=reasons,
+                        kind=RecommendationKind.REVIEW,
                     )
                 )
 
-            elif self._is_usable_verified_solution(memory):
-                try_recommendations.append(
-                    self._build_recommendation(
-                        RecommendationKind.TRY,
-                        memory,
-                        score,
-                    )
-                )
+        conflicts = self._detect_potential_conflicts(scored)
 
-            elif memory.memory_type.value == "verified_solution":
-                review.append(
-                    self._build_recommendation(
-                        RecommendationKind.REVIEW,
-                        memory,
-                        score,
-                    )
-                )
-
-            elif memory.memory_type.value in {
-                "architecture_decision",
-                "project_constraint",
-                "regression",
-                "session_handoff",
-            }:
-                review.append(
-                    self._build_recommendation(
-                        RecommendationKind.REVIEW,
-                        memory,
-                        score,
-                    )
-                )
-
-        conflicts = self._find_potential_conflicts(
-            [item[0] for item in scored]
+        warnings = self._build_warnings(
+            candidates=candidates,
+            scored=scored,
+            avoid=avoid_recommendations,
+            try_recommendations=try_recommendations,
+            review=review_recommendations,
+            conflicts=conflicts,
         )
 
+        confidence = self._calculate_confidence(
+            scored=scored,
+            try_recommendations=try_recommendations,
+            avoid=avoid_recommendations,
+        )
+
+        return IntelligenceResponse(
+            project=request.project,
+            memories_analyzed=len(candidates),
+            relevant_memories=len(scored),
+            confidence=confidence,
+            matches=matches,
+            avoid=avoid_recommendations,
+            try_recommendations=try_recommendations,
+            review=review_recommendations,
+            potential_conflicts=conflicts,
+            warnings=warnings,
+        )
+
+    
+    async def _retrieve_candidates(
+        self,
+        request: IntelligenceRequest,
+    ) -> list[Any]:
+        """Retrieve candidates using multiple parts of the problem context."""
+        queries = self._build_search_queries(request)
+
+        collected = {}
+
+        for query in queries[:MAX_SEARCH_QUERIES]:
+            try:
+                results = await self.memory_service.list(
+                    project=request.project,
+                    query=query,
+                    limit=MAX_CANDIDATES_PER_QUERY,
+                    offset=0,
+                )
+            except Exception:
+                continue
+
+            # Support both a plain list and response objects used by
+            # the production service and test doubles.
+            if isinstance(results, list):
+                memories = results
+            elif isinstance(results, dict):
+                memories = (
+                    results.get("items")
+                    or results.get("memories")
+                    or results.get("results")
+                    or results.get("data")
+                    or []
+                )
+            else:
+                memories = None
+
+                for attribute in ("items", "memories", "results", "data"):
+                    value = getattr(results, attribute, None)
+
+                    if value is not None:
+                        memories = value
+                        break
+
+                if memories is None:
+                    memories = []
+
+            for memory in memories:
+                collected[str(memory.id)] = memory
+
+                if len(collected) >= MAX_TOTAL_CANDIDATES:
+                    break
+
+            if len(collected) >= MAX_TOTAL_CANDIDATES:
+                break
+
+        return list(collected.values())
+
+
+    def _build_search_queries(
+        self,
+        request: IntelligenceRequest,
+    ) -> list[str]:
+        """Build focused search queries from the problem context."""
+        queries = []
+
+        if request.problem.strip():
+            queries.append(request.problem.strip())
+
+        if request.error_message and request.error_message.strip():
+            queries.append(request.error_message.strip())
+
+        if request.task and request.task.strip():
+            queries.append(request.task.strip())
+
+        # Remove duplicate queries while preserving their order.
+        return list(dict.fromkeys(queries))
+
+    def _score_memory(
+        self,
+        request: IntelligenceRequest,
+        memory: Any,
+    ) -> tuple[float, list[str]]:
+        """
+        Score a memory using meaningful technical overlap.
+
+        Generic words, project names and evidence bonuses must not make
+        an unrelated memory relevant by themselves.
+        """
+        problem_tokens = relevance_tokens(request.problem)
+        error_tokens = relevance_tokens(request.error_message)
+        task_tokens = relevance_tokens(request.task)
+
+        primary_tokens = (
+            relevance_tokens(memory.title)
+            | relevance_tokens(memory.content)
+        )
+
+        problem_overlap = problem_tokens & primary_tokens
+        error_overlap = error_tokens & primary_tokens
+        task_overlap = task_tokens & primary_tokens
+
+        # A memory must match the problem or the error itself.
+        # Matching only a generic task description is insufficient.
+        if not problem_overlap and not error_overlap:
+            return 0.0, []
+
+        problem_coverage = (
+            len(problem_overlap) / len(problem_tokens)
+            if problem_tokens
+            else 0.0
+        )
+
+        error_coverage = (
+            len(error_overlap) / len(error_tokens)
+            if error_tokens
+            else 0.0
+        )
+
+        task_coverage = (
+            len(task_overlap) / len(task_tokens)
+            if task_tokens
+            else 0.0
+        )
+
+        score = (
+            problem_coverage * 45
+            + error_coverage * 35
+            + task_coverage * 10
+        )
+
+        reasons = []
+
+        if problem_overlap:
+            reasons.append(
+                "Shares technical terms with the reported problem."
+            )
+
+        if error_overlap:
+            reasons.append(
+                "Shares technical terms with the reported error."
+            )
+            score += 15
+
+        technology_tokens = set()
+
+        for technology in request.technologies or []:
+            technology_tokens |= relevance_tokens(technology)
+
+        technology_overlap = technology_tokens & primary_tokens
+
+        if technology_overlap:
+            score += min(5, len(technology_overlap) * 2)
+            reasons.append(
+                "Matches one or more specified technologies."
+            )
+
+        if memory.project.lower() == request.project.lower():
+            score += 3
+            reasons.append("Belongs to the same project.")
+
+        if memory.status.value == "verified":
+            score += 5
+            reasons.append("Marked as verified.")
+
+        if memory.evidence:
+            score += 3
+            reasons.append("Contains supporting evidence.")
+
+        freshness_score = self._freshness_score(memory)
+
+        if freshness_score > 0:
+            score += freshness_score
+            reasons.append("Memory is relatively recent.")
+        elif freshness_score < 0:
+            score += freshness_score
+            reasons.append("Older memory may need revalidation.")
+
+        score = max(0.0, min(100.0, score))
+
+        return round(score, 2), reasons
+
+    def _freshness_score(self, memory: Any) -> float:
+        """Give newer memories a small advantage."""
+        created_at = memory.created_at
+
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+
+        age_days = (
+            datetime.now(timezone.utc) - created_at
+        ).days
+
+        if age_days <= 30:
+            return 2.0
+
+        if age_days <= 90:
+            return 1.0
+
+        if age_days > 365:
+            return -5.0
+
+        return 0.0
+
+    def _is_usable_failed_attempt(self, memory: Any) -> bool:
+        return (
+            memory.memory_type.value == "failed_attempt"
+            and memory.status.value != "rejected"
+            and memory.status.value != "archived"
+        )
+
+    def _is_usable_verified_solution(self, memory: Any) -> bool:
+        return (
+            memory.memory_type.value == "verified_solution"
+            and memory.status.value == "verified"
+            and bool(memory.evidence)
+        )
+
+    def _to_memory_match(
+        self,
+        memory: Any,
+        score: float,
+        reasons: list[str],
+    ) -> MemoryMatch:
+        return MemoryMatch(
+            memory_id=memory.id,
+            memory_type=memory.memory_type,
+            title=memory.title,
+            status=memory.status,
+            relevance_score=score,
+            reasons=reasons,
+            evidence=memory.evidence,
+        )
+
+    def _make_recommendation(
+        self,
+        memory: Any,
+        score: float,
+        reasons: list[str],
+        kind: RecommendationKind,
+    ) -> IntelligenceRecommendation:
+        return IntelligenceRecommendation(
+            memory_id=memory.id,
+            memory_type=memory.memory_type,
+            title=memory.title,
+            recommendation=kind,
+            relevance_score=score,
+            reasons=reasons,
+            evidence=memory.evidence,
+        )
+
+    def _detect_potential_conflicts(
+        self,
+        scored: list[tuple[Any, float, list[str]]],
+    ) -> list[PotentialConflict]:
+        """Flag related failed attempts and verified solutions for review."""
+        conflicts = []
+
+        failed = [
+            item for item in scored
+            if item[0].memory_type.value == "failed_attempt"
+        ]
+
+        solutions = [
+            item for item in scored
+            if item[0].memory_type.value == "verified_solution"
+        ]
+
+        for failed_memory, _, _ in failed:
+            failed_text = (
+                f"{failed_memory.title} {failed_memory.content}"
+            ).lower()
+
+            for solution_memory, _, _ in solutions:
+                solution_text = (
+                    f"{solution_memory.title} {solution_memory.content}"
+                ).lower()
+
+                similarity = SequenceMatcher(
+                    None,
+                    failed_text,
+                    solution_text,
+                ).ratio()
+
+                if similarity >= 0.25:
+                    conflicts.append(
+                        PotentialConflict(
+                            failed_memory_id=failed_memory.id,
+                            solution_memory_id=solution_memory.id,
+                            explanation=(
+                                "A failed attempt and a solution appear "
+                                "related. Review both records before "
+                                "reusing either recommendation."
+                            ),
+                        )
+                    )
+
+        return conflicts
+
+    def _build_warnings(
+        self,
+        candidates: list[Any],
+        scored: list[tuple[Any, float, list[str]]],
+        avoid: list[Any],
+        try_recommendations: list[Any],
+        review: list[Any],
+        conflicts: list[Any],
+    ) -> list[str]:
         warnings = []
 
         if not candidates:
             warnings.append(
-                "No candidate memories were retrieved. "
-                "The engine cannot make a memory-based recommendation."
+                "No memories were retrieved for this project."
             )
 
         elif not scored:
             warnings.append(
-                "Memories were retrieved, but none met the "
-                "minimum relevance threshold."
-            )
-
-        if conflicts:
-            warnings.append(
-                "Potentially conflicting outcomes were found. "
-                "Review the linked memory records before acting."
+                "Retrieved memories did not have enough meaningful "
+                "technical overlap with the current problem."
             )
 
         if not try_recommendations:
             warnings.append(
-                "No evidence-backed verified solution was found. "
-                "Memo will not invent or label a proposed fix as verified."
+                "No evidence-backed verified solution was found."
             )
 
-        if not avoid and not try_recommendations and not review:
+        if not avoid and not try_recommendations:
             warnings.append(
-                "Treat this analysis as a retrieval result only; "
-                "no actionable recommendation is supported."
+                "No actionable recommendation can be made from "
+                "the available memories."
             )
 
-        overall_confidence = (
-            round(
-                sum(item[1] for item in scored[:5])
-                / (100.0 * min(5, len(scored))),
-                2,
+        if review:
+            warnings.append(
+                "Some relevant memories require manual review."
             )
-            if scored
-            else 0.0
-        )
 
-        summary_parts = [
-            request.problem,
-            request.error_message or "",
-            request.task or "",
-        ]
+        if conflicts:
+            warnings.append(
+                "Potentially related failures and solutions were found. "
+                "Review them before taking action."
+            )
 
-        query_summary = " ".join(
-            part.strip()
-            for part in summary_parts
-            if part and part.strip()
-        )[:1000]
+        return warnings
 
-        return IntelligenceResponse(
-            project=request.project,
-            query_summary=query_summary,
-            memories_analyzed=len(candidates),
-            relevant_memories=len(scored),
-            confidence=overall_confidence,
-            avoid=avoid,
-            try_recommendations=try_recommendations,
-            review=review,
-            matches=matches,
-            potential_conflicts=conflicts,
-            warnings=warnings,
-        )
+    def _calculate_confidence(
+        self,
+        scored: list[tuple[Any, float, list[str]]],
+        try_recommendations: list[Any],
+        avoid: list[Any],
+    ) -> float:
+        """Calculate confidence from relevance and usable recommendations."""
+        if not scored:
+            return 0.0
+
+        best_score = max(score for _, score, _ in scored)
+
+        confidence = best_score / 100
+
+        if try_recommendations or avoid:
+            confidence = min(1.0, confidence + 0.15)
+        else:
+            confidence *= 0.5
+
+        return round(confidence, 2)

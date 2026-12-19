@@ -40,7 +40,7 @@ python -m pip install -r requirements.txt
 
 Copy environment template:
 
-Copy-Item .env.example .env
+Copy-Item ..\.env.example .env
 
 Start the development server:
 

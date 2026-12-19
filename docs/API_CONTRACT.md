@@ -210,7 +210,14 @@ Response fields:
 
 Recommendation rules:
 
-- A failed_attempt can appear in avoid unless rejected or archived.
+- A failed_attempt can appear in avoid only when it passes
+  the actionable recommendation threshold and is not rejected
+  or archived.
+- Related failed attempts below the actionable threshold are
+  sent to review rather than recommended as warnings.
+- A verified_solution appears in try_recommendations only when
+  its status is verified, it contains evidence, and it passes
+  the actionable recommendation threshold.
 - A verified_solution appears in try_recommendations only when its
   status is verified and it contains evidence.
 - A solution without verified status or evidence is sent to review,

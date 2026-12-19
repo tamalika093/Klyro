@@ -261,7 +261,70 @@ async def test_search_uses_multiple_context_queries(request_payload):
     assert len(memory_service.queries) >= 1
     assert len(memory_service.queries) <= 3
 
-score, reasons = service._score_memory(request, memory)
+@pytest.mark.asyncio
+async def test_old_pytest_import_failure_is_not_relevant(
+    request_payload,
+):
+    memory = make_memory(
+        title="Memo Live API Integration Test",
+        content=(
+            "Agent A encountered a ModuleNotFoundError when "
+            "running tests from the project root because the "
+            "app package is inside the backend directory. "
+            "Running python -m pytest from the backend "
+            "directory resolved the issue."
+        ),
+        evidence=[
+            "Running python -m pytest from the backend "
+            "directory successfully executed the test suite."
+        ],
+    )
 
-assert score < MIN_RELEVANCE_SCORE
-assert reasons == []
+    engine = IntelligenceService(
+        FakeMemoryService([memory])
+    )
+
+    score, reasons = engine._score_memory(
+        request_payload,
+        memory,
+    )
+
+    assert score == 0.0
+    assert reasons == []
+
+    result = await engine.analyze(request_payload)
+
+    assert result.relevant_memories == 0
+    assert result.avoid == []
+    assert result.try_recommendations == []
+    assert result.review == []
+    assert result.matches == []
+    assert result.confidence == 0.0
+
+@pytest.mark.asyncio
+async def test_verified_solution_goes_to_try_not_review(
+    request_payload,
+):
+    verified = make_memory(
+        memory_type=MemoryType.VERIFIED_SOLUTION,
+        title="Correct FastAPI router prefix",
+        content=(
+            "Register the FastAPI router with the intended prefix. "
+            "The endpoint returns HTTP 200 after registration."
+        ),
+        status=MemoryStatus.VERIFIED,
+        evidence=[
+            "The endpoint returned HTTP 200.",
+            "The automated router registration test passed.",
+        ],
+    )
+
+    engine = IntelligenceService(
+        FakeMemoryService([verified])
+    )
+
+    result = await engine.analyze(request_payload)
+
+    assert len(result.try_recommendations) == 1
+    assert result.review == []
+    assert result.avoid == []
