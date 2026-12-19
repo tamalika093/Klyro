@@ -16,11 +16,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "Memo API"
+    app_name: str = "Klyro API"
     app_env: str = "development"
     debug: bool = True
 
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     geniffy_api_key: SecretStr | None = None
     geniffy_space: str = "memo_shared_project"

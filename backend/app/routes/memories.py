@@ -3,6 +3,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.schemas.memory import (
+    CorrectionRequest,
+    CorrectionResponse,
     MemoryCreate,
     MemoryListResponse,
     MemoryResponse,
@@ -129,3 +131,35 @@ async def update_memory(
             status_code=503,
             detail="Unable to update memory in Geniffy.",
         ) from exc
+
+
+@router.post(
+    "/{memory_id}/correct",
+    response_model=CorrectionResponse,
+)
+async def correct_memory(
+    memory_id: UUID,
+    payload: CorrectionRequest,
+    request: Request,
+):
+    """Correct a learned memory when a fix stops working."""
+    service = get_service(request)
+
+    try:
+        corrected = await service.correct(memory_id, payload.text)
+    except MemoryNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Memory not found.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to correct memory in Geniffy.",
+        ) from exc
+
+    return CorrectionResponse(
+        memory_id=corrected.id,
+        status=corrected.status,
+        corrected=True,
+    )

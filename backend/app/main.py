@@ -5,6 +5,7 @@ from app.core.config import Settings, get_settings
 from app.integrations.geniffy.client import GeniffyIntegration
 from app.routes.health import router as health_router
 from app.routes.intelligence import router as intelligence_router
+from app.routes.memory import router as memory_router
 from app.routes.memories import router as memories_router
 from app.services.intelligence_service import IntelligenceService
 from app.services.memory_service import MemoryService
@@ -16,7 +17,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title=active_settings.app_name,
         description=(
-            "Memo - Failure-aware shared engineering memory "
+            "Klyro - Failure-aware shared engineering memory "
             "for AI coding agents."
         ),
         version="0.3.0",
@@ -42,13 +43,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", tags=["System"])
     def root():
         return {
-            "message": "Welcome to Memo API",
+            "message": "Welcome to Klyro API",
             "status": "running",
             "version": "0.3.0",
         }
 
     app.include_router(health_router)
     app.include_router(memories_router)
+    app.include_router(memory_router)
     app.include_router(intelligence_router)
 
     return app

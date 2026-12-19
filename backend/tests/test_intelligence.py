@@ -328,3 +328,33 @@ async def test_verified_solution_goes_to_try_not_review(
     assert len(result.try_recommendations) == 1
     assert result.review == []
     assert result.avoid == []
+
+@pytest.mark.asyncio
+async def test_regression_is_treated_as_failed_attempt(request_payload):
+    regression = make_memory(
+        memory_type=MemoryType.REGRESSION,
+        title="Router prefix regression returns 404",
+        content=(
+            "After refactor the FastAPI router prefix regressed and "
+            "the endpoint returned 404 again."
+        ),
+        status=MemoryStatus.PENDING,
+    )
+
+    engine = IntelligenceService(FakeMemoryService([regression]))
+    result = await engine.analyze(request_payload)
+
+    assert len(result.avoid) == 1
+    assert result.avoid[0].memory_id == str(regression.id)
+
+
+@pytest.mark.asyncio
+async def test_retrieval_failure_bubbles_up(request_payload):
+    class FailingMemoryService:
+        async def list(self, **kwargs):
+            raise RuntimeError("Geniffy unavailable")
+
+    engine = IntelligenceService(FailingMemoryService())
+
+    with pytest.raises(RuntimeError):
+        await engine.analyze(request_payload)

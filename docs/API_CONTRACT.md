@@ -148,6 +148,67 @@ Returns the updated MemoryResponse.
 - SQLite is reserved for supporting application data and evaluation metadata.
 - Geniffy API keys must never be sent to the frontend.
 
+## Geniffy briefing endpoints
+
+### GET /api/v1/memory/briefing
+
+Calls Geniffy `briefing()` with the task as the cue. This is the first call an agent should make in a session.
+
+Query parameters:
+
+- cue: required task or problem (3-1000 characters).
+- project: optional project filter.
+
+Returns:
+
+```json
+{
+  "cue": "FastAPI endpoint returns 404 because of router prefix",
+  "project": "Memo",
+  "briefing": "..."
+}
+```
+
+### GET /api/v1/memory/context
+
+Calls Geniffy `context()` and returns readable memories that bear on a question.
+
+Query parameters:
+
+- question: required (3-1000 characters).
+- limit: 1-50 (default 12).
+
+Returns:
+
+```json
+{
+  "question": "what fixed the router prefix 404",
+  "context": "..."
+}
+```
+
+### POST /api/v1/memories/{memory_id}/correct
+
+Calls Geniffy `correct()` on learned memories linked to the record, then marks the Memo record `rejected`.
+
+Request:
+
+```json
+{
+  "text": "This fix stopped working after the router refactor."
+}
+```
+
+Returns:
+
+```json
+{
+  "memory_id": "UUID",
+  "status": "rejected",
+  "corrected": true
+}
+```
+
 ## Intelligence endpoints
 
 ### GET /api/v1/intelligence/health

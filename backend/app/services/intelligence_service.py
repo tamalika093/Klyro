@@ -210,15 +210,12 @@ class IntelligenceService:
         collected: dict[str, Any] = {}
 
         async def collect_results(query: str | None) -> None:
-            try:
-                results = await self.memory_service.list(
-                    project=request.project,
-                    query=query,
-                    limit=MAX_CANDIDATES_PER_QUERY,
-                    offset=0,
-                )
-            except Exception:
-                return
+            results = await self.memory_service.list(
+                project=request.project,
+                query=query,
+                limit=MAX_CANDIDATES_PER_QUERY,
+                offset=0,
+            )
 
             if isinstance(results, list):
                 memories = results
@@ -385,7 +382,9 @@ class IntelligenceService:
 
     def _freshness_score(self, memory: Any) -> float:
         """Give newer memories a small advantage."""
-        created_at = memory.created_at
+        created_at = getattr(memory, "created_at", None)
+        if not isinstance(created_at, datetime):
+            return 0.0
 
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
@@ -407,7 +406,7 @@ class IntelligenceService:
 
     def _is_usable_failed_attempt(self, memory: Any) -> bool:
         return (
-            memory.memory_type.value == "failed_attempt"
+            memory.memory_type.value in {"failed_attempt", "regression"}
             and memory.status.value not in {"rejected", "archived"}
         )
 
@@ -477,7 +476,7 @@ class IntelligenceService:
         failed = [
             item[0]
             for item in scored
-            if item[0].memory_type.value == "failed_attempt"
+            if item[0].memory_type.value in {"failed_attempt", "regression"}
         ]
 
         solutions = [

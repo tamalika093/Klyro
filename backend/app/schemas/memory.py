@@ -72,3 +72,26 @@ class MemoryListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class CorrectionRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    text: str = Field(min_length=5, max_length=20000)
+
+
+class BriefingResponse(BaseModel):
+    cue: str
+    project: str | None
+    briefing: str
+
+
+class ContextResponse(BaseModel):
+    question: str
+    context: str
+
+
+class CorrectionResponse(BaseModel):
+    memory_id: UUID
+    status: MemoryStatus
+    corrected: bool

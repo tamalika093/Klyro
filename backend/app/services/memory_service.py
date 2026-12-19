@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from pydantic import ValidationError
 
 from app.integrations.geniffy.client import GeniffyIntegration
-from app.models.memory import MemoryType
+from app.models.memory import MemoryStatus, MemoryType
 from app.schemas.memory import (
     MemoryCreate,
     MemoryListResponse,
@@ -205,6 +205,80 @@ class MemoryService:
                 raise RuntimeError(
                     "Geniffy did not confirm the updated external ID."
                 )
+
+        return updated
+
+    async def briefing(self, cue: str, project: str | None = None) -> str:
+        """Bring the relevant project memory back before an agent starts work."""
+        async with self.integration.create_client() as client:
+            space = self._get_space(client)
+            text = await space.briefing(cue=cue, project=project)
+
+        return str(text or "Nothing is known about this project yet.")
+
+    async def context(self, question: str, limit: int = 12) -> str:
+        """Return readable memories that bear on a question."""
+        async with self.integration.create_client() as client:
+            space = self._get_space(client)
+            text = await space.context(question, limit=limit)
+
+        return str(text or "Nothing is known about this question yet.")
+
+    async def _iter_learned_memories(self, space):
+        """Walk learned Geniffy memories so a source can be corrected by ID."""
+        cursor = 0
+        seen_cursors = set()
+
+        while cursor not in seen_cursors:
+            seen_cursors.add(cursor)
+            page = await space.memories.list(limit=SOURCE_PAGE_SIZE, cursor=cursor)
+
+            for memory in page.memories:
+                yield memory
+
+            next_cursor = page.next
+
+            if next_cursor is None:
+                break
+
+            cursor = int(next_cursor)
+
+    async def correct(self, memory_id: UUID, text: str) -> MemoryResponse:
+        """Correct a learned memory when a recorded fix stops working."""
+        current = await self.get(memory_id)
+
+        updated = current.model_copy(
+            update={
+                "status": MemoryStatus.REJECTED,
+                "updated_at": utc_now(),
+            }
+        )
+
+        async with self.integration.create_client() as client:
+            space = self._get_space(client)
+            source = await space.sources.get(external_id=str(memory_id))
+            source_id = str(getattr(source, "id", ""))
+
+            corrected = 0
+            async for learned in self._iter_learned_memories(space):
+                learned_source = getattr(learned, "source", None)
+                learned_source_id = getattr(learned_source, "id", None)
+
+                if learned_source_id is not None and str(learned_source_id) == source_id:
+                    await space.memories.correct(int(learned.id), text)
+                    corrected += 1
+
+            if corrected == 0:
+                raise MemoryNotFoundError(
+                    "No learned memory was available to correct."
+                )
+
+            await space.memories.add(
+                updated.model_dump_json(),
+                title=updated.title,
+                labels=labels_for(updated),
+                external_id=str(updated.id),
+            )
 
         return updated
 

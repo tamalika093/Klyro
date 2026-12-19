@@ -77,6 +77,7 @@ class FakeSources:
 class FakeMemories:
     def __init__(self, store):
         self.store = store
+        self.corrected = []
 
     async def add(self, text, title=None, labels=None, external_id=None):
         existing = self.store.get(external_id)
@@ -92,6 +93,26 @@ class FakeMemories:
 
         self.store[external_id] = source
         return source
+
+    async def list(self, limit=50, cursor=0):
+        memories = [
+            SimpleNamespace(
+                id=index + 1,
+                source=SimpleNamespace(id=source.id),
+            )
+            for index, source in enumerate(self.store.values())
+        ]
+
+        return SimpleNamespace(memories=memories, next=None)
+
+    async def correct(self, memory_id, text):
+        self.corrected.append((memory_id, text))
+
+    async def get(self, memory_id):
+        for entry in await self.list():
+            if entry.id == memory_id:
+                return entry
+        return None
 
 
 class FakeSpace:
@@ -119,6 +140,12 @@ class FakeSpace:
                 matches.append(SimpleNamespace(source=ref))
 
         return matches[:limit]
+
+    async def briefing(self, *, cue="", project=None, budget_chars=6000):
+        return f"Briefing for {cue}"
+
+    async def context(self, question, *, limit=12, **kwargs):
+        return f"Context for {question}"
 
 
 class FakeClient:
@@ -261,3 +288,36 @@ async def test_unrelated_sources_are_ignored(service, integration):
     result = await service.list()
 
     assert result.total == 0
+
+
+@pytest.mark.asyncio
+async def test_briefing_uses_geniffy_briefing(service):
+    text = await service.briefing("router prefix 404", project="Memo")
+
+    assert text == "Briefing for router prefix 404"
+
+
+@pytest.mark.asyncio
+async def test_context_uses_geniffy_context(service):
+    text = await service.context("what fixed the 404", limit=5)
+
+    assert text == "Context for what fixed the 404"
+
+
+@pytest.mark.asyncio
+async def test_correct_updates_geniffy_and_marks_memory_rejected(service, integration):
+    created = await service.create(
+        MemoryCreate(
+            memory_type="verified_solution",
+            title="Fix router prefix",
+            content="Changed the prefix to /api/v1/memories.",
+            evidence=["HTTP 200 after fix"],
+        )
+    )
+
+    corrected = await service.correct(created.id, "The fix stopped working after refactor.")
+
+    assert corrected.id == created.id
+    assert corrected.status.value == "rejected"
+    assert integration.space.memories.corrected
+    assert "stopped working" in integration.space.memories.corrected[0][1]
