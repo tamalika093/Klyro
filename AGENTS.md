@@ -1,8 +1,8 @@
-# Memo - Engineering Guidelines
+# Klyro - Engineering Guidelines
 
 ## Project Purpose
 
-Memo is a failure-aware shared engineering memory system
+Klyro is a failure-aware shared engineering memory system
 for AI coding agents.
 
 Its purpose is to help agents avoid repeating failed
@@ -38,7 +38,3 @@ Before implementing a feature:
 4. Implement the smallest maintainable change.
 5. Run relevant tests.
 6. Update documentation when behavior changes.
-
-## Current Development Status
-
-Phase 1: Project Foundation.
