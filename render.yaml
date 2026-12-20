@@ -1,4 +1,4 @@
-services:
+﻿services:
   - type: web
     name: klyro-api
     runtime: python
@@ -6,7 +6,7 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
-    plan: free
+    plan: starter
     disk:
       name: klyro-data
       mountPath: /var/data
