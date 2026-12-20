@@ -141,6 +141,7 @@ Klyro/
 │   ├── src/
 │   ├── public/
 │   ├── package.json
+|   ├── vercel.json
 │   └── vite.config.ts
 │
 ├── docs/
@@ -151,7 +152,6 @@ Klyro/
 ├── .gitignore
 ├── AGENTS.md
 ├── render.yaml
-├── vercel.json
 └── README.md
 ```
 
